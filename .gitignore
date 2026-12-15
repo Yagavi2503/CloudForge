@@ -4,3 +4,5 @@
 *.tfplan
 .env
 __pycache__/
+*.sqlite*
+*.tfplan.json
