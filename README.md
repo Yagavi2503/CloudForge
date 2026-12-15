@@ -2,6 +2,14 @@
 
 **Find an address conflict before an AWS deployment.** A local SQLite inventory records private networks, suggests an unused /16, exports Terraform variables and checks a proposed plan against the reservation.
 
+## Choose a scenario
+
+| What could go wrong? | Tool | Example |
+|---|---|---|
+| A new lab could overlap the office network | Reserve and suggest | A small existing /24 can rule out an entire /16. |
+| An address was mistyped in a Terraform variable | Export | Generate the variable file directly from the reservation. |
+| A plan could replace the existing VPC | Review | Check the planned CIDRs and flag any delete or replacement before applying. |
+
 ## Reproduce an overlap offline
 
 Use Python 3.11+ and an empty working inventory. These commands need no credentials.
