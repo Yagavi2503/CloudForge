@@ -1,5 +1,6 @@
 """Transactional IP address management for CloudForge workspaces."""
 import argparse
+import csv
 import ipaddress
 import json
 import sqlite3
@@ -9,18 +10,63 @@ from pathlib import Path
 from preview import layout
 
 
-def register(db, name, cidr, note=""):
+def private_network(name, cidr):
     network = ipaddress.IPv4Network(cidr)
     if not name.strip() or not network.is_private or not any(network.subnet_of(
             ipaddress.IPv4Network(block)) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
         raise ValueError("Use a named RFC 1918 allocation")
+    return network
+
+
+def register(db, name, cidr, note=""):
+    report = reserve_batch(db, [(1, name, cidr, note)], apply=True)
+    if report["errors"]:
+        raise ValueError(report["errors"][0]["reason"])
+
+
+def read_inventory(path):
+    with Path(path).open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.reader(source, strict=True)
+        header = next(reader, [])
+        if header not in (["name", "cidr"], ["name", "cidr", "note"]):
+            raise ValueError("Expected name,cidr or name,cidr,note")
+        rows = []
+        for fields in reader:
+            if not fields:
+                continue
+            if len(fields) != len(header):
+                raise ValueError(f"Wrong column count on line {reader.line_num}")
+            name, cidr, *note = [value.strip() for value in fields]
+            rows.append((reader.line_num, name, cidr, note[0] if note else ""))
+        if not rows:
+            raise ValueError("No networks to import")
+        return rows
+
+
+def reserve_batch(db, rows, *, apply=False):
+    errors, pending = [], []
     with db:
-        db.execute("BEGIN IMMEDIATE")
-        for owner, existing in db.execute("SELECT name, cidr FROM allocations"):
-            if network.overlaps(ipaddress.IPv4Network(existing)):
-                raise ValueError(f"{network} overlaps {owner} ({existing})")
-        db.execute("INSERT INTO allocations(name,cidr,note) VALUES(?,?,?)",
-                   (name, str(network), note))
+        # Recheck the entire inventory under a write lock on each apply.
+        db.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
+        networks = {name: ipaddress.IPv4Network(cidr) for name, cidr in
+                    db.execute("SELECT name, cidr FROM allocations")}
+        for line, name, cidr, note in rows:
+            try:
+                block = private_network(name, cidr)
+                if name in networks:
+                    raise ValueError(f"Name already reserved: {name}")
+                for owner, existing in networks.items():
+                    if block.overlaps(existing):
+                        raise ValueError(f"{block} overlaps {owner} ({existing})")
+            except ValueError as error:
+                errors.append({"line": line, "name": name, "reason": str(error)})
+                continue
+            networks[name] = block
+            pending.append((name, str(block), note))
+        if apply and not errors:
+            db.executemany("INSERT INTO allocations(name,cidr,note) VALUES(?,?,?)", pending)
+    return {"mode": "apply" if apply else "preview", "checked": len(rows),
+            "saved": len(pending) if apply and not errors else 0, "errors": errors}
 
 
 def connect(path):
@@ -57,6 +103,9 @@ def main():
     reserve.add_argument("name")
     reserve.add_argument("cidr")
     reserve.add_argument("--note", default="")
+    batch = commands.add_parser("import", help="Check CSV reservations before saving")
+    batch.add_argument("file", type=Path)
+    batch.add_argument("--apply", action="store_true", help="Save only if every row passes")
     commands.add_parser("list")
     commands.add_parser("suggest")
     write = commands.add_parser("export")
@@ -64,6 +113,19 @@ def main():
     write.add_argument("file")
     args = p.parse_args()
     try:
+        if args.action == "import":
+            rows = read_inventory(args.file)
+            path = Path(args.db)
+            if args.apply:
+                connection = connect(path)
+            elif path.exists():
+                connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+            else:
+                connection = connect(":memory:")
+            with closing(connection) as db:
+                report = reserve_batch(db, rows, apply=args.apply)
+            print(json.dumps(report, indent=2))
+            raise SystemExit(int(bool(report["errors"])))
         with closing(connect(args.db)) as db:
             if args.action == "reserve":
                 register(db, args.name, args.cidr, args.note)
@@ -74,7 +136,7 @@ def main():
                 print(recommend(db))
             else:
                 export(db, args.name, args.file)
-    except (OSError, ValueError, sqlite3.Error) as exc:
+    except (OSError, ValueError, sqlite3.Error, csv.Error) as exc:
         p.error(str(exc))
 
 
