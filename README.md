@@ -1,27 +1,53 @@
 # CloudForge
 
-Plan a two-zone Amazon VPC in Terraform and inspect the address layout offline. The default region is Mumbai (ap-south-1). The provider chooses the first two available standard zones in the selected account.
+**Find an address conflict before an AWS deployment.** A local SQLite inventory records private networks, suggests an unused /16, exports Terraform variables and checks a proposed plan against the reservation.
 
-## Preview without credentials
+## Reproduce an overlap offline
 
-Run `python3 preview.py` with Python 3.10+ and `python3 -m unittest -v` to check the allocation rules. Try `python3 preview.py 10.8.0.0/16` for an alternate range.
+Use Python 3.11+ and an empty working inventory. These commands need no credentials.
+
+```sh
+python3 registry.py reserve office 10.0.40.0/24
+python3 registry.py reserve lab 10.0.0.0/16
+```
+
+The second command should fail. A /16 containing even one reserved /24 cannot be assigned in full.
+
+```sh
+python3 registry.py suggest
+python3 registry.py reserve lab 10.1.0.0/16
+python3 registry.py list
+python3 registry.py export lab lab.tfvars.json
+python3 preview.py 10.1.0.0/16
+python3 -m unittest -v
+```
 
 | Zone | Public subnet | Private subnet |
 |---|---|---|
-| 1 | 10.42.0.0/24 | 10.42.2.0/24 |
-| 2 | 10.42.1.0/24 | 10.42.3.0/24 |
+| 1 | 10.1.0.0/24 | 10.1.2.0/24 |
+| 2 | 10.1.1.0/24 | 10.1.3.0/24 |
 
-Only the public pair has a default route to the internet gateway. Public IP auto-assignment stays disabled. The private pair inherits the new VPC's local-only main route table. No NAT gateway, instances or load balancer are provisioned.
+## Design
 
-## Validate and review
+- **Inventory** accepts aligned RFC 1918 blocks. A SQLite immediate transaction serializes overlap checks and inserts. The first-fit suggestion is advisory. Reserve rechecks conflicts before writing.
+- **Terraform** accepts aligned 10.x.0.0/16 networks. The export validates compatibility and refuses to overwrite files. The default region is ap-south-1. Two standard availability zones are selected in the current account.
+- **Routing** gives only the public pair a default route to the internet gateway. Automatic public address assignment stays disabled. The private pair inherits the VPC main table. The module provisions no instances or NAT gateways.
+- **Review** checks the root VPC and four subnet CIDRs, unexpected subnets, public IP auto-assignment and delete or replacement actions. Findings produce exit code 1. Missing expected CIDRs fail the check.
 
-Use Terraform 1.5+ and internet access for provider installation.
+## Review an AWS plan
+
+Terraform 1.5+ needs internet access for provider installation. Use externally configured credentials for a dedicated sandbox before running plan.
 
 ```sh
 terraform init
 terraform validate
+terraform plan -var-file=lab.tfvars.json -out=lab.tfplan
+terraform show -json lab.tfplan > lab.tfplan.json
+python3 review.py lab lab.tfplan.json
 ```
 
-In a dedicated AWS sandbox with credentials configured externally, run `terraform plan -var='network=10.8.0.0/16'`. Compare the four ranges to the Python preview. The preview models subnet arithmetic only. Check existing network ranges before connecting another VPC.
+The [workflow](.github/workflows/validate.yml) runs local tests and Terraform validation. It never applies a plan. Applying separately may incur charges.
 
-CI validates without applying. Applying creates real AWS resources and may incur charges. Keep state private. If you deploy the example, review a destroy plan with the same variables before cleanup.
+## Boundaries
+
+Inventory is local to one SQLite file. Supply `--db PATH` before registry subcommands to isolate environments. A suggestion only reflects networks you registered. No AWS discovery or cross-account locking is implied. Review checks this module's root addresses and selected attributes. Review routes, provider details, unknown values and nested modules separately. Keep plan files, state and inventory private.
