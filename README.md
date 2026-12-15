@@ -10,6 +10,29 @@
 | An address was mistyped in a Terraform variable | Export | Generate the variable file directly from the reservation. |
 | A plan could replace the existing VPC | Review | Check the planned CIDRs and flag any delete or replacement before applying. |
 
+## Can we connect two branches without overlapping the next lab?
+
+Export your network spreadsheet as UTF-8 CSV with a header of `name,cidr` or `name,cidr,note`. Use one named RFC 1918 IPv4 network per row. Quote notes containing commas. Start with [this two-branch example](examples/networks.csv) and a fresh database.
+
+```sh
+python3 registry.py --db branches.sqlite import examples/networks.csv
+python3 registry.py --db branches.sqlite import examples/networks.csv --apply
+python3 registry.py --db branches.sqlite list
+python3 registry.py --db branches.sqlite suggest
+```
+
+Preview checks both rows and saves zero. Applying saves both. The office and warehouse each occupy part of a different /16, so the next available candidate is **10.2.0.0/16**. A suggestion does not reserve the block. It only reflects networks recorded in this database.
+
+Preview opens an existing inventory read-only or uses memory when the path is missing. Check your database path before applying. Apply rechecks under a SQLite write lock and adds all rows together. It never replaces existing reservations. Repeating the import reports duplicate names. For conflicts, inspect the line number and reason, fix the spreadsheet and preview again.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Clean preview or successful commit |
+| 1 | Row validation failed. No reservations added |
+| 2 | Invalid arguments, unreadable file, malformed CSV or database error |
+
+The commands run locally without AWS credentials. Keep real inventory files and notes out of source control.
+
 ## Reproduce an overlap offline
 
 Use Python 3.11+ and an empty working inventory. These commands need no credentials.
