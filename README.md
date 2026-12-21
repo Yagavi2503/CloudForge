@@ -82,3 +82,28 @@ The [workflow](.github/workflows/validate.yml) runs local tests and Terraform va
 ## Boundaries
 
 Inventory is local to one SQLite file. Supply `--db PATH` before registry subcommands to isolate environments. A suggestion only reflects networks you registered. No AWS discovery or cross-account locking is implied. Review checks this module's root addresses and selected attributes. Review routes, provider details, unknown values and nested modules separately. Keep plan files, state and inventory private.
+
+## Allocate multiple network sizes safely (VLSM)
+
+Use a CSV with name,prefix or name,prefix,note. CloudForge plans larger
+aligned blocks first and reuses the smallest available fitting block instead
+of enumerating individual IP addresses. The report distinguishes total free
+capacity from the largest contiguous aligned network.
+
+    python3 registry.py --db workspace.sqlite allocate examples/demands.csv --pool 10.20.0.0/22
+
+Inspect the proposed CIDRs and copy the returned plan_id. To reserve all of
+them in one local transaction, repeat the command:
+
+    python3 registry.py --db workspace.sqlite allocate examples/demands.csv --pool 10.20.0.0/22 --apply --expect-plan PLAN_ID
+
+Replace PLAN_ID with the exact digest from the preview. A concurrent inventory
+change or changed demands invalidates the plan, saving zero reservations.
+Re-preview rather than applying a stale plan. Preview saves zero reservations
+and does not create the database. An unsuccessful plan returns exit code 1;
+file/argument/database errors return 2. This workflow does not create AWS
+resources; Terraform export continues to require a compatible /16.
+
+Read docs/ipam-design.md for architecture, tradeoffs, priority backlog and
+measured local benchmark results. Run python benchmark_allocator.py to
+reproduce the synthetic 2,000-demand capacity and non-overlap benchmark.

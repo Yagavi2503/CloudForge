@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from preview import layout
+from allocator import plan_allocations, read_demands
 
 
 def private_network(name, cidr):
@@ -69,6 +70,31 @@ def reserve_batch(db, rows, *, apply=False):
             "saved": len(pending) if apply and not errors else 0, "errors": errors}
 
 
+def allocate_batch(db, pool, demands, *, apply=False, expect_plan=None):
+    if apply and not expect_plan:
+        raise ValueError("Apply requires a preview plan ID (--expect-plan)")
+    if not apply and expect_plan:
+        raise ValueError("--expect-plan requires --apply")
+    # IMMEDIATE serializes allocation planning and insertion. A preview is a
+    # read transaction, so it sees one consistent snapshot without writing.
+    with db:
+        db.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
+        inventory = dict(db.execute("SELECT name, cidr FROM allocations"))
+        report = plan_allocations(pool, inventory, demands)
+        report["mode"] = "apply" if apply else "preview"
+        if apply:
+            if report["errors"] or report["plan_id"] != expect_plan:
+                report["errors"].append({"reason": "Preview no longer matches inventory or demands; create a fresh preview"})
+                report["assignments"] = []
+                report["free_after"] = report["free_before"]
+                report["plan_id"] = None
+            else:
+                db.executemany("INSERT INTO allocations(name,cidr,note) VALUES(?,?,?)",
+                               [(row["name"], row["cidr"], row["note"]) for row in report["assignments"]])
+                report["saved"] = len(report["assignments"])
+    return report
+
+
 def connect(path):
     db = sqlite3.connect(path)
     db.execute("""CREATE TABLE IF NOT EXISTS allocations(
@@ -106,6 +132,11 @@ def main():
     batch = commands.add_parser("import", help="Check CSV reservations before saving")
     batch.add_argument("file", type=Path)
     batch.add_argument("--apply", action="store_true", help="Save only if every row passes")
+    allocate = commands.add_parser("allocate", help="Plan a batch of variable-size network reservations")
+    allocate.add_argument("file", type=Path)
+    allocate.add_argument("--pool", required=True)
+    allocate.add_argument("--apply", action="store_true")
+    allocate.add_argument("--expect-plan", help="Exact plan ID returned by the preview")
     commands.add_parser("list")
     commands.add_parser("suggest")
     write = commands.add_parser("export")
@@ -113,8 +144,10 @@ def main():
     write.add_argument("file")
     args = p.parse_args()
     try:
-        if args.action == "import":
-            rows = read_inventory(args.file)
+        if args.action in ("import", "allocate"):
+            rows = read_inventory(args.file) if args.action == "import" else read_demands(args.file)
+            if args.action == "allocate" and bool(args.expect_plan) != args.apply:
+                raise ValueError("--apply and --expect-plan must be provided together")
             path = Path(args.db)
             if args.apply:
                 connection = connect(path)
@@ -123,7 +156,8 @@ def main():
             else:
                 connection = connect(":memory:")
             with closing(connection) as db:
-                report = reserve_batch(db, rows, apply=args.apply)
+                report = (reserve_batch(db, rows, apply=args.apply) if args.action == "import" else
+                          allocate_batch(db, args.pool, rows, apply=args.apply, expect_plan=args.expect_plan))
             print(json.dumps(report, indent=2))
             raise SystemExit(int(bool(report["errors"])))
         with closing(connect(args.db)) as db:
