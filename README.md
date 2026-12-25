@@ -63,7 +63,7 @@ python3 -m unittest -v
 - **Inventory** accepts aligned RFC 1918 blocks. A SQLite immediate transaction serializes overlap checks and inserts. The first-fit suggestion is advisory. Reserve rechecks conflicts before writing.
 - **Terraform** accepts aligned 10.x.0.0/16 networks. The export validates compatibility and refuses to overwrite files. The default region is ap-south-1. Two standard availability zones are selected in the current account.
 - **Routing** gives only the public pair a default route to the internet gateway. Automatic public address assignment stays disabled. The private pair inherits the VPC main table. The module provisions no instances or NAT gateways.
-- **Review** checks the root VPC and four subnet CIDRs, unexpected subnets, public IP auto-assignment and delete or replacement actions. Findings produce exit code 1. Missing expected CIDRs fail the check.
+- **Review** fails closed on a missing or malformed Terraform plan, verifies the expected nine managed resources, CIDRs, explicit disabled public-IP assignment and the single IPv4 default route, and rejects unexpected managed addresses or destructive actions. Findings produce exit code 1; invalid files or arguments produce exit code 2.
 
 ## Review an AWS plan
 
@@ -81,7 +81,7 @@ The [workflow](.github/workflows/validate.yml) runs local tests and Terraform va
 
 ## Boundaries
 
-Inventory is local to one SQLite file. Supply `--db PATH` before registry subcommands to isolate environments. A suggestion only reflects networks you registered. No AWS discovery or cross-account locking is implied. Review checks this module's root addresses and selected attributes. Review routes, provider details, unknown values and nested modules separately. Keep plan files, state and inventory private.
+Inventory is local to one SQLite file. Supply `--db PATH` before registry subcommands to isolate environments. A suggestion only reflects networks you registered. No AWS discovery or cross-account locking is implied. Review rejects unrecognized managed resources, nested modules, incomplete/errored plans, unknown subnet CIDRs or public-IP attributes, unexpected route destinations/targets and unapproved resource actions. It does not prove that an unknown gateway, VPC or subnet ID resolves to the intended resource; inspect configuration references and provider behavior before any apply. Keep plan files, state and inventory private.
 
 ## Allocate multiple network sizes safely (VLSM)
 
@@ -107,3 +107,14 @@ resources; Terraform export continues to require a compatible /16.
 Read docs/ipam-design.md for architecture, tradeoffs, priority backlog and
 measured local benchmark results. Run python benchmark_allocator.py to
 reproduce the synthetic 2,000-demand capacity and non-overlap benchmark.
+
+### Plan review boundary
+
+The reviewer is scoped to this exact module layout; plans that deliberately add
+managed resources require an explicit policy update. It accepts Terraform plan
+JSON format major version 1 and rejects nested modules and unexpected changes.
+An unknown internet gateway ID on a create is allowed, but an explicit non-IGW
+target is rejected. Unknown subnet CIDR/public IP flags are blocked. Unit
+fixtures exercise malformed plans, nested resources, destructive actions,
+unknown values and alternate route targets; they do not validate actual AWS
+credentials or provider output. No apply is performed.
